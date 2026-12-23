@@ -2,6 +2,7 @@ import asyncio
 from datetime import datetime, timezone
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Dict, Set
 
@@ -50,6 +51,8 @@ class StreamFilesService(IStreamFilesService):
     ) -> None:
         """Read file line by line and route directly to the designated partition."""
         topic = settings.MAIN_TOPIC_NAME
+        start = time.monotonic()
+        elapsed = 0.0
         try:
             async with aiofiles.open(file_path, mode="r", encoding="utf-8") as f:
                 while True:
@@ -72,7 +75,10 @@ class StreamFilesService(IStreamFilesService):
                             await_time = (pts - previous_time).total_seconds()
                             
                             if 0 < await_time <= 1.0:
-                                await asyncio.sleep(await_time)
+                                # wait by the clock, so a late packet does not delay the next ones
+                                elapsed += await_time
+                                delay = start + elapsed - time.monotonic()
+                                await asyncio.sleep(max(0, delay))
                             elif await_time < 0 or await_time > 1.0:
                                 logger.warning(StreamMessages.NOT_VALID_PTS_DIFF.format(await_time))
                         
