@@ -45,7 +45,9 @@ class StreamFilesService(IStreamFilesService):
                 return partition_id
         raise RuntimeError(StreamMessages.ALL_PARTITIONS_USED)
 
-    async def _stream_file_worker(self, file_name: str, file_path: Path, partition: int) -> None:
+    async def _stream_file_worker(
+        self, file_name: str, file_path: Path, partition: int, drone_id: str | None
+    ) -> None:
         """Read file line by line and route directly to the designated partition."""
         topic = settings.MAIN_TOPIC_NAME
         try:
@@ -58,7 +60,8 @@ class StreamFilesService(IStreamFilesService):
                             continue
                         
                         frame_data = json.loads(line)
-                        drone_id = frame_data.get(StreamMessages.DRONE_ID_KEY, file_name)
+                        if drone_id:
+                            frame_data[StreamMessages.DRONE_ID_KEY] = drone_id
 
                         # getting the PTS from the packet
                         pts_raw = frame_data.get(StreamMessages.PTS_KEY)
@@ -80,7 +83,7 @@ class StreamFilesService(IStreamFilesService):
                         message = KafkaMessageDTO(
                             topic=topic,
                             value=frame_data,
-                            key=drone_id,
+                            key=drone_id or file_name,
                             partition=partition,
                         )
                         await self._producer.send_message(message)
@@ -130,7 +133,7 @@ class StreamFilesService(IStreamFilesService):
             await self._db_manager.add_channel(add_channel_dto)
 
             task = asyncio.create_task(
-                self._stream_file_worker(file_name, file_path, partition)
+                self._stream_file_worker(file_name, file_path, partition, request.drone_id)
             )
             self._active_tasks[file_name] = task
 
