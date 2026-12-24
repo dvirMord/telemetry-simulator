@@ -32,7 +32,7 @@ class FastConf:
 
 class SyncConst:
     # How long the video is already playing when the telemetry starts.
-    VIDEO_HEAD_START_SECONDS = 0.82
+    VIDEO_HEAD_START_SECONDS = 0.90
 
 class KafkaConst:
     MAX_PARTITIONS = 10
