@@ -66,6 +66,7 @@ class StreamFilesService(IStreamFilesService):
         try:
             async with aiofiles.open(file_path, mode="r", encoding="utf-8") as f:
                 while True:
+                    first_time: datetime | None = None
                     previous_time: datetime | None = None   
                     position = first_position
                     async for line in f:
@@ -81,16 +82,19 @@ class StreamFilesService(IStreamFilesService):
                         pts_raw = frame_data.get(StreamMessages.PTS_KEY)
                         pts = datetime.fromisoformat(pts_raw) if pts_raw else None
 
-                        # calc the time to await
-                        if previous_time is not None and pts is not None:
-                            await_time = (pts - previous_time).total_seconds()
-                            
-                            if 0 < await_time <= 1.0:
-                                position += await_time
-                            elif await_time < 0 or await_time > 1.0:
-                                logger.warning(StreamMessages.NOT_VALID_PTS_DIFF.format(await_time))
-                        
                         if pts is not None:
+                            first_time = first_time or pts
+
+                            if request.video_seconds:
+                                position = first_position + (pts - first_time).total_seconds()
+                            elif previous_time is not None:
+                                await_time = (pts - previous_time).total_seconds()
+
+                                if 0 < await_time <= 1.0:
+                                    position += await_time
+                                elif await_time < 0 or await_time > 1.0:
+                                    logger.warning(StreamMessages.NOT_VALID_PTS_DIFF.format(await_time))
+
                             previous_time = pts
 
                         # no matching video frame
@@ -111,9 +115,9 @@ class StreamFilesService(IStreamFilesService):
 
                     logger.info(StreamMessages.SENDING_IN_LOOP.format(file_name))
                     await f.seek(0)
-                    previous_time = None
                     loop_start += request.video_seconds or position
                     video_position = 0.0
+                    await asyncio.sleep(max(0, loop_start - time.monotonic()))
 
         except asyncio.CancelledError:
             logger.info(StreamMessages.STREAM_STOPPED.format(file_name))
