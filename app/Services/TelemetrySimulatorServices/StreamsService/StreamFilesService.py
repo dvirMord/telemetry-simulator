@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Dict, Set
 
 import aiofiles
-from app.Constants.Constants import KafkaConst
+from app.Constants.Constants import KafkaConst, SyncConst
 from app.Constants.StreamMessages import StreamMessages
 from app.Core.config import settings
 from app.DTOs.DBDTOs import AddChannelDbDTO, FileType
@@ -47,16 +47,27 @@ class StreamFilesService(IStreamFilesService):
         raise RuntimeError(StreamMessages.ALL_PARTITIONS_USED)
 
     async def _stream_file_worker(
-        self, file_name: str, file_path: Path, partition: int, drone_id: str | None
+        self, file_name: str, file_path: Path, partition: int, request: StartStreamDTO
     ) -> None:
         """Read file line by line and route directly to the designated partition."""
         topic = settings.MAIN_TOPIC_NAME
-        start = time.monotonic()
-        elapsed = 0.0
+        drone_id = request.drone_id
+        first_position = 0.0
+        video_end = float("inf")
+        video_position = 0.0
+        loop_start = time.monotonic()
+
+        if request.video_seconds:
+            first_position = request.first_telemetry_seconds or 0.0
+            video_end = request.video_seconds
+            video_position = SyncConst.VIDEO_HEAD_START_SECONDS
+            loop_start -= video_position
+
         try:
             async with aiofiles.open(file_path, mode="r", encoding="utf-8") as f:
                 while True:
                     previous_time: datetime | None = None   
+                    position = first_position
                     async for line in f:
                         line = line.strip()
                         if not line:
@@ -75,15 +86,19 @@ class StreamFilesService(IStreamFilesService):
                             await_time = (pts - previous_time).total_seconds()
                             
                             if 0 < await_time <= 1.0:
-                                # wait by the clock, so a late packet does not delay the next ones
-                                elapsed += await_time
-                                delay = start + elapsed - time.monotonic()
-                                await asyncio.sleep(max(0, delay))
+                                position += await_time
                             elif await_time < 0 or await_time > 1.0:
                                 logger.warning(StreamMessages.NOT_VALID_PTS_DIFF.format(await_time))
                         
                         if pts is not None:
                             previous_time = pts
+
+                        # no matching video frame
+                        if not video_position <= position < video_end:
+                            continue
+
+                        await asyncio.sleep(max(0, loop_start + position - time.monotonic()))
+
                         # chaning the UTC to current utc
                         frame_data[StreamMessages.CURRENT_PTS_KEY] = datetime.now(timezone.utc).isoformat()
                         message = KafkaMessageDTO(
@@ -97,6 +112,8 @@ class StreamFilesService(IStreamFilesService):
                     logger.info(StreamMessages.SENDING_IN_LOOP.format(file_name))
                     await f.seek(0)
                     previous_time = None
+                    loop_start += request.video_seconds or position
+                    video_position = 0.0
 
         except asyncio.CancelledError:
             logger.info(StreamMessages.STREAM_STOPPED.format(file_name))
@@ -139,7 +156,7 @@ class StreamFilesService(IStreamFilesService):
             await self._db_manager.add_channel(add_channel_dto)
 
             task = asyncio.create_task(
-                self._stream_file_worker(file_name, file_path, partition, request.drone_id)
+                self._stream_file_worker(file_name, file_path, partition, request)
             )
             self._active_tasks[file_name] = task
 
